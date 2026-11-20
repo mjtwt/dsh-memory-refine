@@ -302,6 +302,7 @@ window.__ModuleLoader__.load({
 			const [impTitle, setImpTitle] = React.useState("");
 			const [impText, setImpText] = React.useState("");
 			const [showArchive, setShowArchive] = React.useState(false);
+			const [autoRecall, setAutoRecall] = React.useState(true);
 			const [delConfirm, setDelConfirm] = React.useState(false);
 			const [cleanConfirm, setCleanConfirm] = React.useState(false);
 			const [lastBackup, setLastBackup] = React.useState("");
@@ -324,6 +325,7 @@ window.__ModuleLoader__.load({
 					if (!force && sameSession && panelCache.list) {
 						setHome(panelCache.list.home);
 						setFiles(panelCache.list.files);
+						setAutoRecall(panelCache.list.autoRecall !== false);
 						return;
 					}
 					if (force || !sameSession) {
@@ -338,11 +340,13 @@ window.__ModuleLoader__.load({
 						const next = {
 							home: data.home || "",
 							files: Array.isArray(data.files) ? data.files : [],
+							autoRecall: data.autoRecall !== false,
 						};
 						panelCache.sessionId = sessionId;
 						panelCache.list = next;
 						setHome(next.home);
 						setFiles(next.files);
+						setAutoRecall(next.autoRecall);
 					} catch (e) {
 						setErr(String((e && e.message) || e));
 					} finally {
@@ -355,6 +359,29 @@ window.__ModuleLoader__.load({
 			React.useEffect(() => {
 				load(false);
 			}, [load]);
+
+			// 自动召回的总开关。只切「每轮自动送一条」，memory_recall 工具照常能用
+			// —— 这句话必须写进提示里，否则关掉之后会以为整块记忆都读不到了。
+			const toggleAutoRecall = React.useCallback(async () => {
+				const next = !autoRecall;
+				setBusy(true);
+				setErr("");
+				try {
+					const data = await call({ action: "autoRecall", enabled: next });
+					const on = data.autoRecall !== false;
+					setAutoRecall(on);
+					if (panelCache.list) panelCache.list.autoRecall = on;
+					setNotice(
+						on
+							? "自动召回已打开：每轮会挑一条记忆送到她眼前。"
+							: "自动召回已关：不再每轮自动送；她主动检索记忆照常。",
+					);
+				} catch (e) {
+					setErr(String((e && e.message) || e));
+				} finally {
+					setBusy(false);
+				}
+			}, [autoRecall, call]);
 
 			const open = React.useCallback(
 				async (path, opts) => {
@@ -603,6 +630,19 @@ window.__ModuleLoader__.load({
 					{ className: "mrf-head" },
 					h("h2", { className: "mrf-title" }, "记忆提炼"),
 					h("span", { className: "mrf-home", title: home }, home || ""),
+					h(
+						"button",
+						{
+							className: autoRecall ? "mrf-btn mrf-btn-primary" : "mrf-btn",
+							type: "button",
+							onClick: toggleAutoRecall,
+							disabled: busy,
+							title: autoRecall
+								? "每轮自动挑一条记忆送进上下文。点一下关掉 —— 只关自动送，她主动查记忆照常。"
+								: "已关：不再每轮自动送记忆。点一下打开。",
+						},
+						autoRecall ? "自动召回 开" : "自动召回 关",
+					),
 					h(
 						"button",
 						{

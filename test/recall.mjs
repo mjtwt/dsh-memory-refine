@@ -155,14 +155,31 @@ check('同一 query 里同一文件 ≤ 2 段', [...perFile.values()].every((n) 
  * 里面混着 3 条互不相干的记忆 —— 模型得自己从噪声里挑，还可能挑错。
  */
 const topItems = (t) => t.split('\n').filter((l) => /^(?:[-*+]|\d+\.)\s/.test(l)).length
+const subHeads = (t) => t.split('\n').filter((l) => /^#{2,6}\s/.test(l)).length
 // 只约束记忆文件：注入层是规则文档，一句话一条的短列表按条目切会碎成 40 段、
 // 20 段不足 60 字，所以它刻意保留「攒够字数再切」，一段装多条是设计如此。
 const memHits = all.flatMap(({ value }) => value.hits).filter((h) => h.layer !== 'inject')
-const bundled = memHits.filter((h) => topItems(h.text) > 1)
+/**
+ * 2026-11-20 改判据。
+ *
+ * 原来数的是「段里有几个 `- ` 开头的行，>1 就算捆」。这个判据建立在「记忆
+ * 一律一行一条、条目之间有空行」的假设上。实际记忆早就不止这一种写法：
+ * `## 压力在形式，不在语气` 这类小节里连着 4 条要点，全是同一件事的展开，
+ * 中间没有空行 —— splitFile 因此把它们当成一条记忆的多行内容，整段返回是
+ * 对的，是判据误判。
+ *
+ * 现在按「跨小节」判：段内出现两个及以上 `##/###` 标题，才算把两件不相干
+ * 的事捆在一起。同一个小节下的若干要点算一条的展开，不报。
+ *
+ * 另配一条硬上限：没有小标题却堆了 8 条以上，照样算捆（防止大标题下几十条
+ * 无空行排列时被整段吞下）。当前实测 161 段里 144 段只有 1 条，多条目段
+ * 最多 7 条、都只带 1 个小标题，两条判据都留了余量。
+ */
+const bundled = memHits.filter((h) => subHeads(h.text) >= 2 || topItems(h.text) > 8)
 check(
-  '一段只装一条记忆（不把多条捆在一起）',
+  '一段不跨小节捆记忆（同节要点算一条的展开）',
   bundled.length === 0,
-  bundled.map((h) => `${h.path}:${h.startLine} 装了 ${topItems(h.text)} 条`).join(', '),
+  bundled.map((h) => `${h.path}:${h.startLine} ${topItems(h.text)} 条 / ${subHeads(h.text)} 个小标题`).join(', '),
 )
 
 // 行号与正文必须严格对齐：absorbLoneHeadings 合并标题段时如果用字符串相加，

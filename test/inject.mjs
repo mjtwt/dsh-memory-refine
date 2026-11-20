@@ -19,7 +19,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { injectPick } from '../search.js'
+import { injectPick, headlineOf } from '../search.js'
 import { DSH_HOME, readRaw } from '../memory.js'
 
 const HOME = DSH_HOME || join(homedir(), '.dsh')
@@ -135,7 +135,47 @@ LINE_CASES.forEach(function (say, i) {
   check(`${tag} 正文不超预算`, pick.text.length <= 820, `${pick.text.length} 字`)
 })
 
-/* ------------------------------------------------ 4. 边界 */
+/* ------------------------------------------------ 4. 批注不是信号 */
+
+/**
+ * 标题里的「（2026-10-18 深夜他主动讲的，很重，别当闲聊素材）」是写给人看的
+ * 元信息，不是这条记忆讲的内容。它一旦进了匹配用的标题，就会顶掉真标题的位
+ * 置：批注里的词在整个库里往往只出现这一次，idf 高得离谱，一句话就能把这条
+ * 顶到第一位。2026-11-12 实测，问「闲聊喽」召回了一条讲噩梦的记忆，命中词就
+ * 是批注里的「闲聊」——写上「别当闲聊素材」，反而让它成了最容易被闲聊唤起的
+ * 那一条。
+ *
+ * 这里用假数据测 headlineOf，不去碰真实记忆：它是纯函数，结果不该随谁的记忆
+ * 而变；拿真数据测，换台机器就变成 skip，等于没测。
+ */
+console.log('\n--- 批注不是信号 ---')
+const fakeSeg = (line) => ({ text: line, path: 'memory/假.md', startLine: 1, label: '' })
+
+check(
+  '日期批注被剥掉',
+  headlineOf(fakeSeg('- **⚠️ 噩梦与清醒梦（2026-10-18 深夜他主动讲的，很重，别当闲聊素材）**：正文')) ===
+    '⚠️ 噩梦与清醒梦',
+  headlineOf(fakeSeg('- **⚠️ 噩梦与清醒梦（2026-10-18 深夜他主动讲的，很重，别当闲聊素材）**：正文')),
+)
+check(
+  '括号里的字再也当不成信号',
+  !headlineOf(fakeSeg('- **⚠️ 噩梦与清醒梦（2026-10-18 深夜他主动讲的，很重，别当闲聊素材）**：正文')).includes('闲聊'),
+)
+check(
+  '真名括号留着不剥',
+  headlineOf(fakeSeg('- **本地 TTS（sherpa-onnx）实测通过**：正文')).includes('sherpa-onnx'),
+)
+check(
+  '半角括号一样处理',
+  headlineOf(fakeSeg('- **成本口径(2026-09-30 反推验证)**：正文')) === '成本口径',
+)
+check(
+  '纯日期标题不抛错',
+  typeof headlineOf(fakeSeg('- **（2026-10-19）**：正文')) === 'string',
+  '这种标题本来就匹配不上，别让它把整轮注入搞崩',
+)
+
+/* ------------------------------------------------ 5. 边界 */
 
 console.log('\n--- 边界 ---')
 check('空串不触发', injectPick('') === null)

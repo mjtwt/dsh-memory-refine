@@ -21,7 +21,7 @@
  *
  * 日志会被这次测试写脏，跑完截回原长度。
  */
-import { existsSync, readFileSync, statSync, truncateSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DSH_HOME } from '../memory.js'
 import { injectPick } from '../search.js'
@@ -112,6 +112,24 @@ const fakeCtx = {
 }
 
 /* ---------------------------------------------------------- 跑 */
+
+/*
+ * 开关注释：这个文件跑的是真 DSH_HOME，用户可能真把自动召回关了 —— 那样下面
+ * 所有注入断言都会红，而代码一行没坏。所以先强制打开，跑完还原（原来没有
+ * 这个文件就删掉，不留下用户没写过的配置）。
+ */
+const SWITCH = join(DSH_HOME, 'memory-refine.config.json')
+const switchBefore = existsSync(SWITCH) ? readFileSync(SWITCH, 'utf8') : null
+const setSwitch = (v) => writeFileSync(SWITCH, `${JSON.stringify({ autoRecall: v })}\n`)
+const restoreSwitch = () => {
+  try {
+    if (switchBefore === null) unlinkSync(SWITCH)
+    else writeFileSync(SWITCH, switchBefore)
+  } catch {
+    /* 还原不了也不影响这次的结论 */
+  }
+}
+setSwitch(true)
 
 const { apply } = await import('../index.js')
 apply(fakeCtx)
@@ -216,6 +234,25 @@ check(
 
 // 宿主没给 session 也不能炸
 check('没有 session 时不炸', renderOf('sess-nosession') === '')
+
+/*
+ * 总开关。关掉之后**一个字都不能送**，但 pre-step 照常记原话 —— 再打开时
+ * 同一句话要能立刻接上，不能因为「关的那段时间没记」而空转一轮。
+ */
+setSwitch(false)
+{
+  const sid = 'sess-test-switch-off'
+  await prestep(sid, `那个${SAMPLE}的事`, 1)
+  check('关掉后一个字都不送', renderOf(sid) === '')
+}
+setSwitch(true)
+{
+  const sid = 'sess-test-switch-on'
+  await prestep(sid, `那个${SAMPLE}的事`, 1)
+  const text = renderOf(sid)
+  check('再打开立刻恢复', text.startsWith('[记忆] '), text.slice(0, 24))
+}
+restoreSwitch()
 
 /*
  * 清场：这次测试往日志里写了行，截回原长度。

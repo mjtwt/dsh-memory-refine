@@ -904,7 +904,19 @@ async function handleUiRequest(ctx, req, invocation) {
   const action = String(req?.action ?? '')
 
   if (action === 'list') {
-    return { home: DSH_HOME, memoryDir: MEMORY_DIR, files: list(String(req?.scope ?? 'all')) }
+    return {
+      home: DSH_HOME,
+      memoryDir: MEMORY_DIR,
+      files: list(String(req?.scope ?? 'all')),
+      // 跟列表一起带回来，面板不用为它多跑一趟
+      autoRecall: autoRecallOn(),
+    }
+  }
+
+  // 自动召回开关：只切「每轮自动送一条」。memory_recall 工具不受影响 —— 想让她
+  // 查什么随时能查，要关掉的是「没人问她也被塞一条」。
+  if (action === 'autoRecall') {
+    return { autoRecall: setAutoRecall(req?.enabled === true) }
   }
 
   if (action === 'sea') {
@@ -1145,6 +1157,43 @@ function registerHttpBridge(ctx) {
 /** 注入正文的前缀。同一个字符串用来认自己 —— 注入产生的也是 user/message。 */
 const AUTO_PREFIX = '[记忆] '
 
+/**
+ * 自动召回的开关，落在一个小 JSON 里，面板上有个按钮翻它。
+ *
+ * 为什么需要这个开关：注入是每轮自动发生的，猜错了用户只能被动挨着 ——
+ * 2026-11-12 晚上连着两次错塞（「闲聊」勾起噩梦那条、「经济能力」勾起「四项
+ * 能力全通」），当场没有别的手段能止住，只能把整个插件停掉，而停插件会连
+ * memory_recall 一起停。开关只切「每轮自动送」，手动检索照常。
+ *
+ * **读不到就当开着**：开关文件坏了、权限不对、第一次运行还没有这个文件 ——
+ * 都不该让自动召回被动关掉。宁可多送一条，也不要用户以为自己开了却一直没动静。
+ *
+ * **每次都真读盘，不做缓存**：文件只有几十字节，读一次的开销远小于一次注入；
+ * 而按 mtime 缓存会在「同一毫秒内连写两次」时读到旧值 —— 面板上连点两下、
+ * 或者测试里连着改，都会撞上。这种坑不值得为省几十微秒去冒。
+ */
+const RECALL_SWITCH = join(DSH_HOME, 'memory-refine.config.json')
+
+function autoRecallOn() {
+  try {
+    const raw = JSON.parse(readFileSync(RECALL_SWITCH, 'utf8'))
+    return raw?.autoRecall !== false
+  } catch {
+    // 文件不在、内容坏了、权限不对 —— 一律当开着。开关坏了不该把功能一起关掉。
+    return true
+  }
+}
+
+function setAutoRecall(on) {
+  const next = on === true
+  try {
+    writeFileSync(RECALL_SWITCH, `${JSON.stringify({ autoRecall: next }, null, 2)}\n`)
+  } catch (err) {
+    throw new Error(`写不进开关文件 ${RECALL_SWITCH}：${err?.message ?? err}`)
+  }
+  return next
+}
+
 /** 每个会话最近一条用户原话。按会话 id 分开，多会话不串。 */
 const recentPrompt = new Map()
 
@@ -1268,6 +1317,12 @@ function renderAutoRecall(context) {
     const session = agent?.session
     const id = typeof agent?.id === 'string' ? agent.id : ''
     if (!id) return ''
+
+    // 开关关着就一个字都不送。留一行日志，免得下次「怎么没注入」要从头猜。
+    if (!autoRecallOn()) {
+      dbg({ at: 'context-off', sid: id })
+      return ''
+    }
 
     // 取「他刚说的这句」，按可靠程度排队：
     //   ① agent/pre-step 记下的 —— 宿主在同一轮里会先跑 pre-step、再 refreshContext，
