@@ -61,6 +61,81 @@ const PATH_BOOST = 0.2
  */
 const STOP = new Set('的了是在和与也都就很吗呢吧啊这个'.split(''))
 
+/* ------------------------------------------------------------ BM25 */
+
+/**
+ * BM25 参数。
+ *
+ * `k1` 管词频饱和：同一个词在这一段里出现第 4 次、第 8 次，增益已经趋平——
+ * 重复往往只是啰嗦，不是更相关。
+ *
+ * `b` 管长度归一：b=1 完全按长度折算，b=0 不折算。0.75 让长段不至于白占便宜，
+ * 又不会像旧公式「除以 sqrt(字符数)」那样把长段压死——对一段 3000 字的记忆，
+ * 那个除数是一段 100 字的 5.5 倍，惩罚过了头。
+ */
+const BM25_K1 = 1.2
+const BM25_B = 0.75
+
+/**
+ * 空心词：不参与打分。
+ *
+ * 不是把词从文本里删掉，是不给它投票权。它们在任何一段中文里都容易出现，
+ * 却不指向任何一件具体的事——「能力」能把「四项能力全通」勾出来，不是因为
+ * 相关，是因为它烂大街。这跟停用词是一个意思，只是粒度是词而不是字。
+ *
+ * 只收两个字的：tokenize 产出的是 bigram，三字以上的词拆不出对应 token，
+ * 收进来也不生效。
+ *
+ * 有两类不能收，理由跟上面 STOP 那段注释一样：
+ * - 「我们」「你们」「他们」——这份语料里它们是实体，不是代词；
+ * - 「没有」「不能」「不是」——否定词不是虚词，「他试过，没装」的全部意思
+ *   就在那个否定上，挡掉它等于把那条记忆的意思抹平。
+ *
+ * 另有 6 个悬着没敢收（2026-11-20 定）：关系、价值、感觉、知道、觉得、还是。
+ * 它们在别处的语料里是空心的，在这份语料里不是——他写「关系」的时候在讲他和人
+ * 怎么相处，写「价值」的时候在讲一件事值不值得，写「感觉」的时候是「我的感觉是」。
+ * 挡掉它们省下的噪音有限，丢掉的是找不回来的那种。等真看见它们反复空转再说。
+ */
+const HOLLOW_WORDS = new Set([
+  // 什么都沾、什么都不指的抽象名词
+  '能力', '状态', '情况', '问题', '事情', '东西', '方面', '部分', '内容',
+  '方式', '方法', '过程', '结果', '原因', '影响', '意义',
+  '想法', '意思', '地方', '样子', '程度', '水平', '条件', '范围',
+  // 疑问与指代
+  '什么', '怎么', '这个', '那个', '这些', '那些', '这样', '那样', '哪个', '哪些',
+  // 连词与副词：句子靠它们连起来，记忆不靠它们被想起来
+  '但是', '因为', '所以', '如果', '虽然', '然后', '而且', '或者', '不过',
+  '其实', '好像', '一点', '有点', '真的', '比较', '非常', '特别',
+])
+
+/** 去掉空心词。建索引和查 query 两个方向都要过，否则 df 会对不上。 */
+function dropHollow(tokens) {
+  const out = []
+  for (const t of tokens) if (!HOLLOW_WORDS.has(t)) out.push(t)
+  return out
+}
+
+/**
+ * 一段的 BM25 分。
+ *
+ * 比旧公式（`tf × idf ÷ sqrt(字符数)`）多两件事：词频饱和、长度按 token 数折算。
+ *
+ * idf 用标准式 `log(1 + (N-d+0.5)/(d+0.5))`：d 逼近 N 时它趋近 0，而不是像
+ * `log(N/d)` 那样只是变小——烂大街的词就该接近没有票，而不是"票少一点"。
+ */
+function bm25Score(terms, tf, dl, avgdl, df, N) {
+  let score = 0
+  for (const term of terms) {
+    const f = tf.get(term)
+    if (!f) continue
+    const d = df.get(term) ?? 1
+    const idf = Math.log(1 + (N - d + 0.5) / (d + 0.5))
+    const norm = BM25_K1 * (1 - BM25_B + (BM25_B * dl) / Math.max(avgdl, 1))
+    score += (idf * f * (BM25_K1 + 1)) / (f + norm)
+  }
+  return score
+}
+
 /* ------------------------------------------------------------ 分词 */
 
 /** 评论标记里有 id=20261024 这类数字，不剥的话查日期会命中所有提炼标记行。 */
@@ -288,13 +363,20 @@ function buildPool(scope) {
   const pool = segments(scope)
   const N = pool.length
   const df = new Map()
+  const lens = []
   const tfs = pool.map((seg) => {
     const tf = new Map()
-    for (const token of tokenize(stripComments(seg.text))) tf.set(token, (tf.get(token) ?? 0) + 1)
+    // 空心词在这里就滤掉：df / avgdl 必须和实际参与打分的词是同一套，
+    // 否则「能力」这种词会占着 df 的名额，把真词的 idf 一起算偏。
+    for (const token of dropHollow(tokenize(stripComments(seg.text)))) tf.set(token, (tf.get(token) ?? 0) + 1)
+    let len = 0
+    for (const f of tf.values()) len += f
+    lens.push(len)
     for (const token of tf.keys()) df.set(token, (df.get(token) ?? 0) + 1)
     return tf
   })
-  return { pool, N, df, tfs }
+  const avgdl = lens.reduce((a, b) => a + b, 0) / Math.max(N, 1)
+  return { pool, N, df, tfs, lens, avgdl }
 }
 
 /** 命中最多的一行（1 起的绝对行号），用来决定截断窗口落在哪。 */
@@ -412,28 +494,22 @@ export function recall(query, { limit = 3, scope = 'live' } = {}) {
   const cleanScope = ['live', 'all', 'inject', 'memory'].includes(scope) ? scope : 'live'
   if (!q) throw new Error('query 不能为空')
 
-  const terms = [...new Set(tokenize(stripComments(q)))]
+  const terms = [...new Set(dropHollow(tokenize(stripComments(q))))]
   if (!terms.length) {
     return { query: q, scope: cleanScope, total: 0, filtered: 0, terms, hits: [], fallback: fallbackList() }
   }
 
-  const { pool, N, df, tfs } = buildPool(cleanScope)
+  const { pool, N, df, tfs, lens, avgdl } = buildPool(cleanScope)
 
   const scored = []
   pool.forEach((seg, i) => {
     const tf = tfs[i]
-    let raw = 0
     let hit = 0
-    for (const term of terms) {
-      const freq = tf.get(term)
-      if (!freq) continue
-      hit++
-      raw += freq * Math.log(N / (df.get(term) ?? 1))
-    }
+    for (const term of terms) if (tf.has(term)) hit++
     if (!hit) return
 
     const coverage = hit / terms.length
-    const base = raw / Math.sqrt(seg.text.length)
+    const base = bm25Score(terms, tf, lens[i], avgdl, df, N)
     const stem = seg.path.replace(/^.*\//, '').replace(/\.md$/i, '').toLowerCase()
     // 文件名命中：用户经常记的就是文件名（说「我们的线」，文件就叫 我们的线.md）
     const pathHit = stem.length >= 2 && terms.some((t) => stem.includes(t) || t.includes(stem))
@@ -571,7 +647,21 @@ function injectIndex() {
       total.set(t, (total.get(t) ?? 0) + f)
     }
   }
-  const index = { pool, N, df, total, heads: pool.map((s) => headlineOf(s)) }
+  const heads = pool.map((s) => headlineOf(s))
+  // 注入侧的 BM25 文档是「标题」，不是整段：标题是人写的摘要，正文只用来给人读。
+  // 所以要单独算一套标题的词频和长度，不能借正文那份 df（正文很长，df 会被摊薄）。
+  const headTfs = heads.map((h) => {
+    const tf = new Map()
+    for (const t of tokenize(h)) tf.set(t, (tf.get(t) ?? 0) + 1)
+    return tf
+  })
+  const headLens = headTfs.map((tf) => {
+    let n = 0
+    for (const f of tf.values()) n += f
+    return n
+  })
+  const avgHead = headLens.reduce((a, b) => a + b, 0) / Math.max(N, 1)
+  const index = { pool, N, df, total, heads, headTfs, headLens, avgHead }
   injectCache.key = key
   injectCache.index = index
   return index
@@ -693,7 +783,7 @@ export function injectPick(query) {
   const grams = tokenize(stripComments(q))
   if (!grams.length) return null
 
-  const { pool, N, df, total, heads } = injectIndex()
+  const { pool, N, df, total, heads, headTfs, headLens, avgHead } = injectIndex()
   if (!N) return null
 
   // 候选词：库里出现过、不是烂大街的、不含虚词、不是纯时间词。
@@ -707,19 +797,22 @@ export function injectPick(query) {
   const terms = [...new Set(grams)].filter((g) => {
     const d = df.get(g) ?? 0
     if (d <= 0 || d > INJECT.maxDf) return false
-    if (hasFuncChar(g) || TIME_WORDS.has(g)) return false
+    if (hasFuncChar(g) || TIME_WORDS.has(g) || HOLLOW_WORDS.has(g)) return false
     return (total.get(g) ?? 0) >= INJECT.minTotal || inSomeHead(g)
   })
   if (!terms.length) return null
 
   // 只在标题里找。标题匹配是这套办法的全部信号源，不掺正文。
+  //
+  // 打分走 BM25，文档就是标题本身：标题长的那几条不会再因为「能塞进更多字」
+  // 而占便宜，同一个词重复出现也不会被反复计票。
   const scored = []
-  for (const seg of pool) {
-    const head = headlineOf(seg)
+  for (let i = 0; i < pool.length; i++) {
+    const seg = pool[i]
+    const head = heads[i]
     const hit = terms.filter((t) => head.includes(t))
     if (!hit.length) continue
-    let score = 0
-    for (const t of hit) score += Math.log(N / df.get(t))
+    const score = bm25Score(hit, headTfs[i], headLens[i], avgHead, df, N)
     scored.push({ seg, hit, score, head })
   }
 
