@@ -26,6 +26,23 @@ DSH（DeepSeek Harness）的「记忆提炼」插件：把一场长对话提炼�
 
 前提：DSH 有 profile 机制（Desktop 版或带 profile 的 CLI）。
 
+### 一条命令装（推荐）
+
+```bash
+dsh plugin --profile desktop add github:mjtwt/dsh-memory-refine
+```
+
+`--profile` 后面换成你在用的 profile 名：桌面版一般 `desktop`，网页版 `web`。
+
+装完**重启整个 DSH 进程**，侧边栏就会出现「记忆提炼」图标。
+
+> 想钉住某一个版本（不受后续更新影响）：
+> `dsh plugin --profile desktop add github:mjtwt/dsh-memory-refine#<提交哈希>`
+
+### 本地软链装（要改代码时用这个）
+
+上面那条会把代码拷进 profile 的 `node_modules`，**改源码不生效**。如果你要改插件本身，用软链指向你的工作目录：
+
 1. 把本目录放到任意位置（示例：`D:/plugins/dsh-memory-refine`）。**下面 `link:` 后面的路径要换成你自己放的位置。**
 
 2. 在 profile 的 `package.json` 里加一条软链依赖：
@@ -46,7 +63,7 @@ DSH（DeepSeek Harness）的「记忆提炼」插件：把一场长对话提炼�
 
 4. **重启整个 DSH 进程**。
 
-> ⚠️ **改代码之后必须重启整个 DSH**。ESM 模块缓存按 URL 命中，在插件管理器里开关插件**不会**重新 import 新代码 —— 你会以为改了没生效。
+> ⚠️ **两种装法都要求：改代码之后重启整个 DSH。** ESM 模块缓存按 URL 命中，在插件管理器里开关插件**不会**重新 import 新代码 —— 你会以为改了没生效。
 
 装好后侧边栏会出现「记忆提炼」图标。
 
@@ -437,12 +454,21 @@ node test/autorecall.mjs                      # 注入链路验收（假 ctx）
 
 ## 卸载
 
+**一条命令装的**：
+
+```bash
+dsh plugin --profile desktop remove dsh-memory-refine
+```
+
+**软链装的**：
+
 1. 从 profile 的 `package.json` 里去掉 `dsh-memory-refine` 依赖；
-2. 从 `dsh.profile.bundles` 数组里去掉 `"dsh-memory-refine"`；
-3. **重启 DSH**；
-4. 可选清理：
-   - `DSH_HOME/memory-refine-backups/` —— 写入前的备份（留着也许有用）；
-   - 会话工作区下的 `memory-refine-scratch/` —— 取出来的素材（可以直接删）。
+2. 从 `dsh.profile.bundles` 数组里去掉 `"dsh-memory-refine"`。
+
+两种方式都要**重启 DSH**。可选清理：
+
+- `DSH_HOME/memory-refine-backups/` —— 写入前的备份（留着也许有用）；
+- 会话工作区下的 `memory-refine-scratch/` —— 取出来的素材（可以直接删）。
 
 卸载**不会**动 `AGENTS.md` 和 `memory/` 里的任何东西。
 

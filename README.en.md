@@ -28,6 +28,23 @@ The other direction is covered too: **when it needs to "remember something from 
 
 Prerequisite: DSH with the profile mechanism (Desktop, or a CLI build with profiles).
 
+### One command (recommended)
+
+```bash
+dsh plugin --profile desktop add github:mjtwt/dsh-memory-refine
+```
+
+Replace `desktop` after `--profile` with the profile you actually use: `desktop` for the desktop build, `web` for the web build.
+
+**Restart the whole DSH process.** A "Memory Refine" icon then appears in the sidebar.
+
+> To pin one specific version:
+> `dsh plugin --profile desktop add github:mjtwt/dsh-memory-refine#<commit>`
+
+### Linked directory (use this if you edit the code)
+
+The command above copies the code into the profile's `node_modules`, so **editing the source has no effect**. If you want to modify the plugin itself, link it to your working directory:
+
 1. Put this directory anywhere (example: `D:/plugins/dsh-memory-refine`). **Replace the path after `link:` below with wherever you put it.**
 
 2. Add a linked dependency to the profile's `package.json`:
@@ -48,7 +65,7 @@ Prerequisite: DSH with the profile mechanism (Desktop, or a CLI build with profi
 
 4. **Restart the whole DSH process.**
 
-> ⚠️ **After changing code you must restart the whole DSH process.** The ESM module cache is keyed by URL; toggling the plugin in the plugin manager does **not** re-import new code — you will think your change did nothing.
+> ⚠️ **Both install paths require a full DSH restart after any code change.** The ESM module cache is keyed by URL; toggling the plugin in the plugin manager does **not** re-import new code — you will think your change did nothing.
 
 A "Memory Refine" icon appears in the sidebar once it is loaded.
 
@@ -318,12 +335,20 @@ Producing those branches by hand means restarting DSH once per case. In the asse
 
 ## Uninstall
 
+**Installed with one command:**
+
+```bash
+dsh plugin --profile desktop remove dsh-memory-refine
+```
+
+**Installed as a linked directory:**
+
 1. Remove the `dsh-memory-refine` dependency from the profile's `package.json`;
-2. Remove `"dsh-memory-refine"` from the `dsh.profile.bundles` array;
-3. **Restart DSH**;
-4. Optional cleanup:
-   - `DSH_HOME/memory-refine-backups/` — pre-write backups (you may want to keep them);
-   - `memory-refine-scratch/` under the session workspace — extracted material (safe to delete).
+2. Remove `"dsh-memory-refine"` from the `dsh.profile.bundles` array.
+
+Either way, **restart DSH**. Optional cleanup:
+- `DSH_HOME/memory-refine-backups/` — pre-write backups (you may want to keep them);
+- `memory-refine-scratch/` under the session workspace — extracted material (safe to delete).
 
 Uninstalling **never** touches anything in `AGENTS.md` or `memory/`.
 
