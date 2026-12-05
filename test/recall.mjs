@@ -11,10 +11,10 @@
  * 标题、条目自带小标题、archive 占 2/3），沙盒造不出这个分布，验了也不算数。
  */
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { homedir } from 'node:os'
 import { recall } from '../search.js'
-import { DSH_HOME, read, readRaw } from '../memory.js'
+import { DSH_HOME, list, read, readRaw } from '../memory.js'
 import { RECALL_TOOL } from '../index.js'
 
 const results = []
@@ -77,15 +77,16 @@ function run(query, args = {}) {
  * 早先这里写死的是真实标题 —— 那等于把她的记忆抄进仓库，而且换台机器必然全红。
  * 现在从每条记忆的小标题里现取一个 2–4 字的词，谁的记忆都能跑。
  */
-const FILES = ['我们的线.md', '他-这个人.md', '环境-这台机器.md', 'MEMORY.md', '项目-MEMORY.md']
+const LIVE_FILES = list('memory').filter((f) => f.layer !== 'archive')
+
 function samples(n) {
   const out = []
-  for (const f of FILES) {
-    const abs = join(HOME, 'memory', f)
+  for (const file of LIVE_FILES) {
+    const abs = join(HOME, file.path)
     if (!existsSync(abs)) continue
     for (const m of readRaw(abs).matchAll(/^-\s*\*\*([^*\n]{2,24})\*\*/gm)) {
       const w = m[1].replace(/^[^\u4e00-\u9fa5]+/, '').replace(/[^\u4e00-\u9fa5].*$/, '')
-      if (w.length >= 2 && w.length <= 4 && !out.some((x) => x.w === w)) out.push({ w, file: 'memory/' + f })
+      if (w.length >= 2 && w.length <= 4 && !out.some((x) => x.w === w)) out.push({ w, file: file.path })
       if (out.length >= n) return out
     }
   }
@@ -112,8 +113,13 @@ const c = run('薛定谔的猫粮量子弦')
 check('语料里没有的词 → hits 为空', c.value.hits.length === 0)
 check('空结果时给出文件清单兜底', c.value.fallback.length > 0, `${c.value.fallback.length} 份`)
 
-const d = run('我们的线')
-check('文件名本身也能搜到', d.value.hits[0]?.path === 'memory/我们的线.md')
+const namedFile = LIVE_FILES.find((f) => /^[\u4e00-\u9fa5]{2,}$/.test(basename(f.path, '.md')))
+const d = namedFile ? run(basename(namedFile.path, '.md')) : null
+if (d) {
+  check('文件名本身也能搜到', d.value.hits[0]?.path === namedFile.path, namedFile.path)
+} else {
+  console.log('SKIP  文件名本身也能搜到  :: 现役记忆里没有纯中文文件名')
+}
 
 /* ------------------------------------------------ 二、存档层隔离 */
 
@@ -130,7 +136,7 @@ check(
 
 /* ------------------------------------------------ 三、非功能约束 */
 
-const all = [a, b, c, d, f]
+const all = [a, b, c, ...(d ? [d] : []), f]
 const biggest = all.reduce((m, x) => Math.max(m, Buffer.byteLength(x.text, 'utf8')), 0)
 check('任一 query 的渲染文本 ≤ 6KB', biggest <= 6144, `最大 ${biggest}B`)
 
@@ -150,8 +156,8 @@ check('同一 query 里同一文件 ≤ 2 段', [...perFile.values()].every((n) 
 
 /* ------------------------------------------------ 三半、一条一段（切段粒度） */
 /**
- * 这三份记忆是「一行一条」（`- **标题**：正文` 全在同一个物理行），所以一段
- * 就该只装一条。早先攒够 600 字才切，`我们的线.md:79` 会返回 77-83 共 851 字、
+ * 这几份记忆是「一行一条」（`- **标题**：正文` 全在同一个物理行），所以一段
+ * 就该只装一条。早先攒够 600 字才切，某条第 79 行会返回 77-83 共 851 字、
  * 里面混着 3 条互不相干的记忆 —— 模型得自己从噪声里挑，还可能挑错。
  */
 const topItems = (t) => t.split('\n').filter((l) => /^(?:[-*+]|\d+\.)\s/.test(l)).length
@@ -212,8 +218,8 @@ check('limit 上限 10 生效且不越界', wide.hits.length <= 10)
 
 const longPick = (function () {
   let best = ''
-  for (const f of FILES) {
-    const abs = join(HOME, 'memory', f)
+  for (const file of LIVE_FILES) {
+    const abs = join(HOME, file.path)
     if (!existsSync(abs)) continue
     for (const line of readRaw(abs).split('\n')) if (line.length > best.length) best = line
   }
@@ -246,8 +252,9 @@ check('常规条目不再动辄标截断', clipped === 0, `${common.hits.length}
  * 调 memory_read 且不传 offset，而默认 250 行 = 把 33KB 一次倒完。护栏在
  * memory.js 的字节上限，这里锁住它别再退回去。 */
 
-const bigPath = join(HOME, 'memory', '我们的线.md')
-if (existsSync(bigPath)) {
+const bigFile = LIVE_FILES.filter((f) => f.size > 9000).sort((a, b) => b.size - a.size)[0]
+const bigPath = bigFile ? join(HOME, bigFile.path) : ''
+if (bigPath && existsSync(bigPath)) {
   const loose = read(bigPath) // 不传 offset / limit，就是当时那次调用
   check(
     '不传 limit 不会把大文件整份倒出来',

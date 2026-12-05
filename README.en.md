@@ -28,23 +28,6 @@ The other direction is covered too: **when it needs to "remember something from 
 
 Prerequisite: DSH with the profile mechanism (Desktop, or a CLI build with profiles).
 
-### One command (recommended)
-
-```bash
-dsh plugin --profile desktop add github:mjtwt/dsh-memory-refine
-```
-
-Replace `desktop` after `--profile` with the profile you actually use: `desktop` for the desktop build, `web` for the web build.
-
-**Restart the whole DSH process.** A "Memory Refine" icon then appears in the sidebar.
-
-> To pin one specific version:
-> `dsh plugin --profile desktop add github:mjtwt/dsh-memory-refine#<commit>`
-
-### Linked directory (use this if you edit the code)
-
-The command above copies the code into the profile's `node_modules`, so **editing the source has no effect**. If you want to modify the plugin itself, link it to your working directory:
-
 1. Put this directory anywhere (example: `D:/plugins/dsh-memory-refine`). **Replace the path after `link:` below with wherever you put it.**
 
 2. Add a linked dependency to the profile's `package.json`:
@@ -65,7 +48,7 @@ The command above copies the code into the profile's `node_modules`, so **editin
 
 4. **Restart the whole DSH process.**
 
-> ⚠️ **Both install paths require a full DSH restart after any code change.** The ESM module cache is keyed by URL; toggling the plugin in the plugin manager does **not** re-import new code — you will think your change did nothing.
+> ⚠️ **After changing code you must restart the whole DSH process.** The ESM module cache is keyed by URL; toggling the plugin in the plugin manager does **not** re-import new code — you will think your change did nothing.
 
 A "Memory Refine" icon appears in the sidebar once it is loaded.
 
@@ -122,7 +105,7 @@ When you need "what did we decide before", call this instead of reading a whole 
 - **No hits**: returns a list of live files (path + heading) instead of nothing. No synonyms, no fuzzy matching.
 - **Batch what should be batched, skip what should be skipped**: for several unrelated terms, issue multiple `memory_recall` calls **in one message**; for one term (or a prefix of it), don't search twice at all. Every serial step re-pays the whole context plus that step's reasoning — measured: 4 serial steps ¥0.30 vs one batched step ¥0.077 for the same job. It looks like "one more lookup"; on the bill it is "one more think".
 
-The matching guardrail lives in `memory_read`: without an explicit `limit` it returns at most **8KB** (`我们的线.md` stops at line 21) and says in the header how much was withheld. This gate is necessary — in practice the model still makes one "just to be safe" argument-less `memory_read` even when the injected layer forbids reading whole files, and an 88-line file under the 250-line default page means dumping all 33KB. **What prompt wording can't enforce, code should.**
+The matching guardrail lives in `memory_read`: without an explicit `limit` it returns at most **8KB** (a 33KB / 88-line topic file stops at line 21) and says in the header how much was withheld. This gate is necessary — in practice the model still makes one "just to be safe" argument-less `memory_read` even when the injected layer forbids reading whole files, and an 88-line file under the 250-line default page means dumping all 33KB. **What prompt wording can't enforce, code should.**
 
 One recall is capped at 2400 characters (≤5.7KB rendered). Acceptance script: `node test/recall.mjs` (read-only, runs against real data).
 
@@ -335,20 +318,12 @@ Producing those branches by hand means restarting DSH once per case. In the asse
 
 ## Uninstall
 
-**Installed with one command:**
-
-```bash
-dsh plugin --profile desktop remove dsh-memory-refine
-```
-
-**Installed as a linked directory:**
-
 1. Remove the `dsh-memory-refine` dependency from the profile's `package.json`;
-2. Remove `"dsh-memory-refine"` from the `dsh.profile.bundles` array.
-
-Either way, **restart DSH**. Optional cleanup:
-- `DSH_HOME/memory-refine-backups/` — pre-write backups (you may want to keep them);
-- `memory-refine-scratch/` under the session workspace — extracted material (safe to delete).
+2. Remove `"dsh-memory-refine"` from the `dsh.profile.bundles` array;
+3. **Restart DSH**;
+4. Optional cleanup:
+   - `DSH_HOME/memory-refine-backups/` — pre-write backups (you may want to keep them);
+   - `memory-refine-scratch/` under the session workspace — extracted material (safe to delete).
 
 Uninstalling **never** touches anything in `AGENTS.md` or `memory/`.
 

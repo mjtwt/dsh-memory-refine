@@ -6,3 +6,10 @@ Thumbs.db
 # 运行时产物（正常情况下不在仓库目录里，防手滑）
 memory-refine-backups/
 memory-refine-scratch/
+
+# 内部交接/审查文档：写给本地协作者的，含个人背景，不进公开仓库
+docs/handoff*.md
+docs/review-*.md
+
+# 本地备份（改代码前留的，属于本机，不属于仓库）
+*.bak-*

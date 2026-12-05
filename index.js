@@ -27,6 +27,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { basename, isAbsolute, join, resolve } from 'node:path'
+import { CONFIG_FILE, readConfig, updateConfig } from './config.js'
 import { PROTOCOL } from './protocol.js'
 import { deriveWatermark, eventText, gatherEvents, shortSessionId } from './gather.js'
 import { makeHistoryTool } from './history.js'
@@ -364,7 +365,29 @@ function renderCommit(_args, value) {
  * 唯一的落盘出口。任何写都必须经过这里：确认框拿不到就拒绝，用户不点头就不写。
  */
 async function confirmAndWrite(ctx, { abs, before, nextText, expectedVersion, reason, exec, confirmed = false }) {
-  const current = before === '' ? '' : versionOf(before)
+  // 版本预检的口径必须跟 memory.js 的 write() 一致，否则同一份文件在两条路上
+  // 会给出两种结论。原来这里把「文件存在但内容为空」算成 `''`，而 memory_read
+  // 返回的是 versionOf('')，两边对不上，于是传了 expected_version 就被判成
+  // 「被改动过」——误报冲突，而且是在弹确认框之前就拦掉，看起来像文件坏了。
+  const existed = existsSync(abs)
+  if (!existed && expectedVersion) {
+    return {
+      ok: false,
+      path: relPath(abs),
+      error: '中止：目标文件不存在，却提供了 expected_version。新建文件时不要传它。',
+    }
+  }
+  // 模型调用（!confirmed）改现有文件时必须带 expected_version，不能靠提示词自觉：
+  // 漏传会让 write() 的版本比对整段跳过，确认期间的并发修改会被静默覆盖。
+  // 面板导入（confirmed=true）不强制传 expectedVersion，下面用 lock 照样锁住弹窗期间。
+  if (existed && !confirmed && !expectedVersion) {
+    return {
+      ok: false,
+      path: relPath(abs),
+      error: `中止：修改已有文件 ${relPath(abs)} 必须提供 expected_version。请先 memory_read 获取当前版本号再写。`,
+    }
+  }
+  const current = existed ? versionOf(before) : ''
   if (expectedVersion && current !== expectedVersion) {
     return {
       ok: false,
@@ -375,7 +398,6 @@ async function confirmAndWrite(ctx, { abs, before, nextText, expectedVersion, re
 
   const diff = diffSummary(before, nextText)
   const target = relPath(abs)
-  const existed = before !== '' || existsSync(abs)
   const action = !existed ? '新建' : '写入'
 
   // confirmed=true 只出现在插件界面那条路上：用户在界面上按下「保存」本身就是
@@ -434,9 +456,12 @@ async function confirmAndWrite(ctx, { abs, before, nextText, expectedVersion, re
     }
   }
 
+  // 把「弹窗前看到的现状」也作为隐式锁传下去：即使外部没传（如界面导入）或新建文件，
+  // 用户点头期间只要磁盘上发生了并发修改/新建，write() 都会中止而不是静默覆盖。
+  const lock = expectedVersion ?? (existed ? current : undefined)
   let result
   try {
-    result = write(abs, nextText, { expectedVersion })
+    result = write(abs, nextText, { expectedVersion: lock, mustNotExist: !existed })
   } catch (err) {
     return { ok: false, path: target, error: err?.message ?? String(err) }
   }
@@ -531,7 +556,11 @@ function makeWriteTool(ctx) {
           if (hits > 1) {
             throw new Error(`old_string 在文件里出现了 ${hits} 次，不唯一，拒绝盲替换。请多带几行上下文。`)
           }
-          nextText = before.replace(oldString, newString)
+          // 必须用函数形式：String.replace(str, replacement) 会把 replacement 里的
+          // $$ / $& / $` / $' / $1 当作特殊替换符解析。记忆正文里只要出现
+          // 「$100」「$&」这类内容，写进去的东西就会被静默改写——不报错、不回滚，
+          // 只是内容悄悄变了。改成回调，参数按字面量原样写入。
+          nextText = before.replace(oldString, () => newString)
         } else {
           throw new Error(`未知 mode：${mode || '(空)'}`)
         }
@@ -837,6 +866,7 @@ function makeGatherTool(ctx) {
         boundaryTime: derived?.time ?? 0,
         boundaryTurns: derived ? (derived.turns ?? 0) : null,
         maxReasoning: Math.max(0, Number(args?.max_reasoning ?? 0) || 0),
+        roles: readConfig().roles,
       })
 
       const dir = scratchDir(args?.out_dir, snapshot?.session?.cwd)
@@ -1172,22 +1202,16 @@ const AUTO_PREFIX = '[记忆] '
  * 而按 mtime 缓存会在「同一毫秒内连写两次」时读到旧值 —— 面板上连点两下、
  * 或者测试里连着改，都会撞上。这种坑不值得为省几十微秒去冒。
  */
-const RECALL_SWITCH = join(DSH_HOME, 'memory-refine.config.json')
+const RECALL_SWITCH = CONFIG_FILE
 
 function autoRecallOn() {
-  try {
-    const raw = JSON.parse(readFileSync(RECALL_SWITCH, 'utf8'))
-    return raw?.autoRecall !== false
-  } catch {
-    // 文件不在、内容坏了、权限不对 —— 一律当开着。开关坏了不该把功能一起关掉。
-    return true
-  }
+  return readConfig().autoRecall
 }
 
 function setAutoRecall(on) {
   const next = on === true
   try {
-    writeFileSync(RECALL_SWITCH, `${JSON.stringify({ autoRecall: next }, null, 2)}\n`)
+    updateConfig({ autoRecall: next })
   } catch (err) {
     throw new Error(`写不进开关文件 ${RECALL_SWITCH}：${err?.message ?? err}`)
   }

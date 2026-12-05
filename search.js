@@ -1,7 +1,7 @@
 /**
  * 记忆召回：把「整份读」换成「按关键词取几段」。
  *
- * 为什么要有这个文件：mem_read 一份 我们的线.md 就是 33KB，而模型想知道
+ * 为什么要有这个文件：mem_read 一份长记忆文件就是 33KB，而模型想知道
  * 「以前定过什么」时，需要的是其中两三条，不是全篇。这里把受管文件切成一
  * 条一块，按关键词排序，只把最相关的几段连同行号交回去 —— 行号是给
  * memory_read 用的，模型可以顺着这几十行去精读，不必回头读整份。
@@ -191,7 +191,7 @@ function plain(line) {
 
 /**
  * 段标题取「段首那一条」的人话，而不是 Markdown 标题：
- * 我们的线.md 33KB 只有 1 个 `#`，10 段的标题会一模一样，模型没法靠它区分。
+ * 某份 33KB 的长文件只有 1 个 `#`，10 段的标题会一模一样，模型没法靠它区分。
  * 这份记忆的真实结构是 `- **⭐ 小标题**：正文`，条目自带标题。
  */
 function labelOf(text, fallbackTitle) {
@@ -454,8 +454,11 @@ function windowText(seg, hitLine, terms = []) {
  */
 function sliceAroundLine(line, terms, budget) {
   let pos = -1
+  // 在转成小写的副本上找：terms 里的英文都是小写，直接在原文里 indexOf 会落空，
+  // 结果退化成「从头截」，命中词被挤出窗口。toLowerCase 不改变长度，位置可以直接用。
+  const lower = line.toLowerCase()
   for (const t of terms) {
-    const i = line.indexOf(t)
+    const i = lower.indexOf(t)
     if (i >= 0 && (pos < 0 || i < pos)) pos = i
   }
   if (pos < 0 || line.length <= budget) {
@@ -511,7 +514,7 @@ export function recall(query, { limit = 3, scope = 'live' } = {}) {
     const coverage = hit / terms.length
     const base = bm25Score(terms, tf, lens[i], avgdl, df, N)
     const stem = seg.path.replace(/^.*\//, '').replace(/\.md$/i, '').toLowerCase()
-    // 文件名命中：用户经常记的就是文件名（说「我们的线」，文件就叫 我们的线.md）
+    // 文件名命中：用户经常记的就是文件名（说「示例主题」，文件就叫 示例主题.md）
     const pathHit = stem.length >= 2 && terms.some((t) => stem.includes(t) || t.includes(stem))
     const isArchive = seg.layer === 'archive'
     let score = base + (pathHit ? PATH_BOOST * base : 0)
@@ -793,7 +796,11 @@ export function injectPick(query) {
   // 人名、宠物名、专有名词，正是最该被想起来的东西，一个都不能漏。而碎片不可能
   // 出现在标题里 —— 标题是人写的一句话摘要，没人会在标题里写「忆插」。所以放宽：
   // 只出现一次的词，只要它出现在某条标题里，就当真词收下。
-  const inSomeHead = (g) => heads.some((h) => h.includes(g))
+  // 用 headTfs（分词后的词表）判，不用 head.includes：tokenize 会把英文转小写，
+  // 而标题保留原大小写，includes 区分大小写 —— 结果 `DSH` 这类真名一个都匹配不上。
+  // 2026-12-05 Opus 5.5 审查指出、复现确认。headTfs 本来就是 tokenize 出来的，
+  // 口径天然一致，不需要再维护一份小写副本。
+  const inSomeHead = (g) => headTfs.some((tf) => tf.has(g))
   const terms = [...new Set(grams)].filter((g) => {
     const d = df.get(g) ?? 0
     if (d <= 0 || d > INJECT.maxDf) return false
@@ -810,7 +817,8 @@ export function injectPick(query) {
   for (let i = 0; i < pool.length; i++) {
     const seg = pool[i]
     const head = heads[i]
-    const hit = terms.filter((t) => head.includes(t))
+    // headTfs[i].has(t)：分词口径一致，英文大小写不再打架
+    const hit = terms.filter((t) => headTfs[i].has(t))
     if (!hit.length) continue
     const score = bm25Score(hit, headTfs[i], headLens[i], avgHead, df, N)
     scored.push({ seg, hit, score, head })

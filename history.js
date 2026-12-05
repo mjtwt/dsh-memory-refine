@@ -39,6 +39,7 @@
  *     有字但分词后一个可检索词都没有（如只写了「的」或「12」）→ ok:true、
  *     hits:[]、note 说明原因。两种情况都不跑 listSessions，免得白花时间。
  */
+import { readConfig } from './config.js'
 import { collectRecords, stripInjection } from './gather.js'
 import { tokenize } from './search.js'
 
@@ -338,10 +339,11 @@ const HISTORY_SCHEMA = {
   additionalProperties: false,
 }
 
-const ROLE_LABEL = { user: '他', assistant: '我' }
-
 function renderHistory(_args, value) {
   if (!value?.ok) return [{ type: 'text', text: `历史检索失败：${value?.error ?? '未知原因'}` }]
+
+  const roles = readConfig().roles
+  const roleLabel = { user: roles.user, assistant: roles.assistant }
 
   const s = value.stats ?? {}
   const lines = [
@@ -351,14 +353,14 @@ function renderHistory(_args, value) {
   if (value.note) lines.push(`说明：${value.note}`)
 
   value.hits.forEach((hit, i) => {
-    const who = ROLE_LABEL[hit.role] ?? hit.role
+    const who = roleLabel[hit.role] ?? hit.role
     lines.push('', `#${i + 1} ${hit.session_id} · ${hhmmss(hit.time)} · ${who} · 覆盖度 ${hit.coverage.toFixed(2)} · seq ${hit.seq}`)
     for (const ctx of hit.context_before ?? []) {
-      lines.push(`   ↑ [seq ${ctx.seq} · ${ROLE_LABEL[ctx.role] ?? ctx.role}] ${ctx.text}`)
+      lines.push(`   ↑ [seq ${ctx.seq} · ${roleLabel[ctx.role] ?? ctx.role}] ${ctx.text}`)
     }
     lines.push(hit.text)
     for (const ctx of hit.context_after ?? []) {
-      lines.push(`   ↓ [seq ${ctx.seq} · ${ROLE_LABEL[ctx.role] ?? ctx.role}] ${ctx.text}`)
+      lines.push(`   ↓ [seq ${ctx.seq} · ${roleLabel[ctx.role] ?? ctx.role}] ${ctx.text}`)
     }
     if (hit.truncated) {
       lines.push(

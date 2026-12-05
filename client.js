@@ -1000,7 +1000,7 @@ window.__ModuleLoader__.load({
 
 			// 海域的宽度按节点数分配，不是等分。
 			//
-			// 等分的时候：49 条的「我们的线」和 8 条的「项目」占一样宽 —— 前者挤成
+			// 等分的时候：49 条的主海域和 8 条的次海域占一样宽 —— 前者挤成
 			// 一团、后者孤零零挂在右边，中间留一大片空。反过来按条数直接分也不行：
 			// 49 : 8 是 6 倍，项目会被压成一条缝。所以开根压缩，6 倍变成 2.4 倍。
 			const SEA_PAD_X = 120
@@ -1152,22 +1152,37 @@ window.__ModuleLoader__.load({
 
 			/* 绘制 */
 
+			// 背景这两层是完全静态的（只跟画布尺寸有关），原来却每帧重建一次。
+			// 60fps 下等于每秒 60 次 createLinearGradient + createRadialGradient
+			// 加两次全屏 fillRect，画出来的东西一帧都没变过。2026-12-04 他反馈
+			// 「电脑卡卡的」，查出来就是这个：明明没有变化，GPU 一直在满负荷。
+			let bgGrad = null;
+			let glowGrad = null;
+			let gradKey = "";
+
+			function ensureGrads() {
+				const key = W + "x" + H;
+				if (gradKey === key && bgGrad && glowGrad) return;
+				bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+				bgGrad.addColorStop(0, "#08202f");
+				bgGrad.addColorStop(0.28, "#04141f");
+				bgGrad.addColorStop(0.68, "#020b13");
+				bgGrad.addColorStop(1, "#01060b");
+				glowGrad = ctx.createRadialGradient(W * 0.5, -H * 0.28, 20, W * 0.5, -H * 0.28, H * 0.95);
+				glowGrad.addColorStop(0, "rgba(96,166,214,.16)");
+				glowGrad.addColorStop(0.45, "rgba(56,116,160,.05)");
+				glowGrad.addColorStop(1, "rgba(0,0,0,0)");
+				gradKey = key;
+			}
+
 			function draw() {
 				state.t += 16;
 
-				const bg = ctx.createLinearGradient(0, 0, 0, H);
-				bg.addColorStop(0, "#08202f");
-				bg.addColorStop(0.28, "#04141f");
-				bg.addColorStop(0.68, "#020b13");
-				bg.addColorStop(1, "#01060b");
-				ctx.fillStyle = bg;
+				ensureGrads();
+				ctx.fillStyle = bgGrad;
 				ctx.fillRect(0, 0, W, H);
 
-				const glow = ctx.createRadialGradient(W * 0.5, -H * 0.28, 20, W * 0.5, -H * 0.28, H * 0.95);
-				glow.addColorStop(0, "rgba(96,166,214,.16)");
-				glow.addColorStop(0.45, "rgba(56,116,160,.05)");
-				glow.addColorStop(1, "rgba(0,0,0,0)");
-				ctx.fillStyle = glow;
+				ctx.fillStyle = glowGrad;
 				ctx.fillRect(0, 0, W, H);
 
 				for (const s of snow) {
@@ -1445,7 +1460,40 @@ window.__ModuleLoader__.load({
 				ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
 			}
 
+			// 看不见的时候不该继续画。原来只要组件还在，窗口最小化、切到别的面板、
+			// 容器被折叠成 0 高，这条 rAF 都照跑不误——用户什么都看不到，风扇照转。
+			let paused = false;
+
+			function shouldPause() {
+				if (typeof document !== "undefined" && document.hidden) return true;
+				const host = canvas.parentElement;
+				if (!host) return false;
+				const rect = host.getBoundingClientRect();
+				return rect.width < 2 || rect.height < 2;
+			}
+
+			function setPaused(v) {
+				if (paused === v) return;
+				paused = v;
+				if (paused) {
+					if (raf) {
+						cancelAnimationFrame(raf);
+						raf = 0;
+					}
+				} else if (!raf) {
+					raf = requestAnimationFrame(loop);
+				}
+			}
+
+			function syncPaused() {
+				setPaused(shouldPause());
+			}
+
 			function loop() {
+				if (paused) {
+					raf = 0;
+					return;
+				}
 				if (warm < WARM) {
 					step(Math.max(0.35, 1 - warm / WARM));
 					warm++;
@@ -1464,11 +1512,16 @@ window.__ModuleLoader__.load({
 					// 只在宽度明显变了才重新取景（开/关详情面板正好是这种）。窗口抖动
 					// 或高度微调不该把用户手动平移的位置弹回去。
 					if (warm >= WARM && Math.abs(W - prevW) > 24) fit();
+					syncPaused();
 				});
 				if (canvas.parentElement) ro.observe(canvas.parentElement);
 			}
+			if (typeof document !== "undefined") {
+				document.addEventListener("visibilitychange", syncPaused);
+			}
 			fit();
-			loop();
+			syncPaused();
+			if (!paused) loop();
 
 			/* 对外 */
 
@@ -1501,6 +1554,10 @@ window.__ModuleLoader__.load({
 					canvas.removeEventListener("dblclick", onDbl);
 					canvas.removeEventListener("click", onClick);
 					if (ro) ro.disconnect();
+					// 页面级监听必须注销，否则反复开关记忆海会一层层堆上去。
+					if (typeof document !== "undefined") {
+						document.removeEventListener("visibilitychange", syncPaused);
+					}
 				},
 				setQuery(v) {
 					state.query = String(v || "").trim();

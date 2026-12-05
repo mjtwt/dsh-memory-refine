@@ -1,0 +1,29 @@
+{
+  "autoRecall": true,
+  "skipDirs": [],
+  "seaStart": "2026-01-01",
+  "roles": {
+    "user": "用户",
+    "assistant": "助手",
+    "gatherUser": "👤 用户",
+    "gatherAssistant": "🤖 助手"
+  },
+  "seaLayers": [
+    {
+      "id": "core",
+      "file": "MEMORY.md",
+      "label": "核心索引",
+      "zone": "海脊",
+      "color": "#c084fc",
+      "hint": "索引与全局规则"
+    },
+    {
+      "id": "prefs",
+      "file": "示例主题.md",
+      "label": "示例主题",
+      "zone": "暖流",
+      "color": "#4ea8de",
+      "hint": "偏好、约定、经验"
+    }
+  ]
+}

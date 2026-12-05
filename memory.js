@@ -18,10 +18,10 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { DSH_HOME, readConfig } from './config.js'
 
-export const DSH_HOME = resolve(process.env.DSH_HOME || join(homedir(), '.dsh'))
+export { DSH_HOME }
 export const MEMORY_DIR = join(DSH_HOME, 'memory')
 export const AGENTS_FILE = join(DSH_HOME, 'AGENTS.md')
 
@@ -88,10 +88,7 @@ export function describe(abs) {
   }
 }
 
-/** 这些子目录不是长期记忆条目（旧平台时代的会话流水），列出来只会干扰判断。 */
-const SKIP_DIRS = new Set(['会话笔记'])
-
-function walk(dir, out) {
+function walk(dir, out, skipDirs) {
   let entries
   try {
     entries = readdirSync(dir, { withFileTypes: true })
@@ -101,8 +98,8 @@ function walk(dir, out) {
   for (const entry of entries) {
     const p = join(dir, entry.name)
     if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name)) continue
-      walk(p, out)
+      if (skipDirs.has(entry.name)) continue
+      walk(p, out, skipDirs)
     } else if (entry.isFile() && /\.md$/i.test(entry.name)) out.push(describe(p))
   }
   return out
@@ -112,14 +109,14 @@ function walk(dir, out) {
 export function list(scope = 'all') {
   const out = []
   if (scope !== 'memory' && existsSync(AGENTS_FILE)) out.push(describe(AGENTS_FILE))
-  if (scope !== 'inject') walk(MEMORY_DIR, out)
+  if (scope !== 'inject') walk(MEMORY_DIR, out, new Set(readConfig().skipDirs))
   return out.sort((a, b) => a.path.localeCompare(b.path))
 }
 
 /**
  * 不传 limit 时的单次字节上限。
  *
- * 只按行数限量是拦不住的：我们的线.md 才 88 行，250 行的默认页等于一次倒完 33KB，
+ * 只按行数限量是拦不住的：某份长记忆文件才 88 行，250 行的默认页等于一次倒完 33KB，
  * 模型想"保守起见整份读"就会毫不犹豫这么干。行数管得住小文件、管不住这种
  * "行少字多"的长段文件，所以这里再夹一道字节闸。
  */
@@ -166,15 +163,40 @@ export function readRaw(abs) {
 }
 
 /**
+ * 备份文件的落点。
+ *
+ * 时间戳精度必须到毫秒：原来只到秒，同一份文件在一秒内连写两次（面板上快速
+ * 连点保存就会发生），第二次生成的备份会把第一次的覆盖掉——备份本来是用来
+ * 「退回上一版」的，一覆盖就等于没有备份。毫秒仍可能撞（同一毫秒内两次），
+ * 所以再用存在性检查兜一层，撞了就加后缀。
+ *
+ * 命名格式 `{stamp}__{tag?}{relpath}` 不能改，test/smoke.mjs 会校验 `__deleted__`。
+ */
+function backupPathFor(relAbs, tag = '') {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 23)
+  const base = join(BACKUP_DIR, `${stamp}__${tag}${relAbs.replace(/[\\/]/g, '_')}`)
+  let p = base
+  let n = 0
+  while (existsSync(p)) {
+    n += 1
+    p = `${base}__${n}`
+  }
+  return p
+}
+
+/**
  * 写入。三道闸：
  *   ① expectedVersion 与磁盘现状对不上就中止（你看过之后别人改过 = 不覆盖）
  *   ② 写前整份备份到 backups/
  *   ③ 写后立刻读回，逐字比对，verified=false 就如实报出来
  */
-export function write(abs, nextText, { expectedVersion } = {}) {
+export function write(abs, nextText, { expectedVersion, mustNotExist = false } = {}) {
   const existed = existsSync(abs)
   const before = existed ? readFileSync(abs, 'utf8') : ''
   if (existed) {
+    if (mustNotExist) {
+      throw new Error(`中止：${relPath(abs)} 在你准备新建期间已经存在，请先 memory_read 检查。`)
+    }
     const current = hash(before)
     if (expectedVersion && current !== expectedVersion) {
       throw new Error(
@@ -188,8 +210,7 @@ export function write(abs, nextText, { expectedVersion } = {}) {
   let backup = null
   if (existed) {
     mkdirSync(BACKUP_DIR, { recursive: true })
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-    backup = join(BACKUP_DIR, `${stamp}__${relPath(abs).replace(/[\\/]/g, '_')}`)
+    backup = backupPathFor(relPath(abs))
     writeFileSync(backup, before, 'utf8')
   }
 
@@ -229,8 +250,7 @@ export function remove(abs, { expectedVersion } = {}) {
     )
   }
   mkdirSync(BACKUP_DIR, { recursive: true })
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-  const backup = join(BACKUP_DIR, `${stamp}__deleted__${relPath(abs).replace(/[\\/]/g, '_')}`)
+  const backup = backupPathFor(relPath(abs), 'deleted__')
   writeFileSync(backup, before, 'utf8')
   unlinkSync(abs)
   return {

@@ -12,16 +12,39 @@
  */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { readConfig } from './config.js'
 import { MEMORY_DIR } from './memory.js'
 
-/** 现役五片海域。顺序就是面板里从左到右的顺序。 */
-export const SEA_LAYERS = [
-  { id: 'line', file: '我们的线.md', label: '我们的线', zone: '暖流', color: '#4ea8de', hint: '关系、约定、梗' },
-  { id: 'self', file: '他-这个人.md', label: '他 · 这个人', zone: '浅滩', color: '#e8833a', hint: '身体、训练、心理' },
-  { id: 'env', file: '环境-这台机器.md', label: '环境 · 这台机器', zone: '深沟', color: '#5fbf9b', hint: '工具、系统、成本' },
-  { id: 'core', file: 'MEMORY.md', label: '核心规则', zone: '海脊', color: '#c084fc', hint: '索引与跨类规则' },
-  { id: 'proj', file: '项目-MEMORY.md', label: '项目', zone: '礁石', color: '#8fa3b8', hint: '项目级常驻' },
-]
+const AUTO_PALETTE = ['#4ea8de', '#e8833a', '#5fbf9b', '#c084fc', '#8fa3b8', '#f472b6', '#fbbf24']
+const AUTO_ZONES = ['暖流', '浅滩', '深沟', '海脊', '礁石']
+
+/**
+ * 没在配置里写死 seaLayers 时，自动扫描 MEMORY_DIR 顶层 .md 文件成海。
+ * 保证新用户开箱即用，不因为文件名对不上而看见一片空海。
+ */
+function discoverLayers() {
+  let files = []
+  try {
+    files = readdirSync(MEMORY_DIR, { withFileTypes: true })
+      .filter((e) => e.isFile() && /\.md$/i.test(e.name))
+      .map((e) => e.name)
+      .sort((a, b) => (a === 'MEMORY.md' ? -1 : b === 'MEMORY.md' ? 1 : a.localeCompare(b)))
+  } catch {
+    return []
+  }
+  return files.map((file, i) => {
+    const stem = basename(file, '.md')
+    const safeId = `auto_${i + 1}`
+    return {
+      id: safeId === 'archive' ? `layer_${i + 1}` : safeId,
+      file,
+      label: file === 'MEMORY.md' ? '核心索引' : stem,
+      zone: AUTO_ZONES[i % AUTO_ZONES.length],
+      color: AUTO_PALETTE[i % AUTO_PALETTE.length],
+      hint: file,
+    }
+  })
+}
 
 const ARCHIVE_LAYER = {
   id: 'archive',
@@ -30,9 +53,6 @@ const ARCHIVE_LAYER = {
   color: '#5b6b7c',
   hint: '旧快照，只作回溯',
 }
-
-/** 记忆系统 2026-08 才有；早于此的日期是正文引用的旧事，不算这条的沉淀时间。 */
-const SEA_START = Date.parse('2026-08-01')
 
 const STOP_CHARS = new Set(
   (
@@ -147,7 +167,7 @@ export function splitSeaEntries(text) {
   return entries
 }
 
-function loadLayer(nodes, layer, isArchive, sigs) {
+function loadLayer(nodes, layer, isArchive, sigs, seaStartMs) {
   const path = join(MEMORY_DIR, layer.file)
   if (!existsSync(path)) {
     if (sigs) sigs.push(`${layer.file}:-`)
@@ -178,7 +198,7 @@ function loadLayer(nodes, layer, isArchive, sigs) {
     )
     // 一条里常引用旧事（比如几年前的某张照片）；取最晚的那个当「这条沉淀下来的
     // 时间」。全都早于记忆系统启用的时点，就退回文件修改时间。
-    const valid = dates.filter((d) => Date.parse(d) >= SEA_START && Date.parse(d) <= Date.now())
+    const valid = dates.filter((d) => Date.parse(d) >= seaStartMs && Date.parse(d) <= Date.now())
     let date = e.markerDate || valid.sort().pop() || mtime
     const dm = String(date).match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
     if (dm) date = `${dm[1]}-${dm[2].padStart(2, '0')}-${dm[3].padStart(2, '0')}`
@@ -222,13 +242,16 @@ function loadLayer(nodes, layer, isArchive, sigs) {
 export function buildSea(opts = {}) {
   const withArchive = opts.withArchive === true
   const bodyLimit = Number.isFinite(opts.bodyLimit) ? Math.max(0, opts.bodyLimit) : 0
+  const cfg = readConfig()
+  const activeLayers = cfg.seaLayers?.length ? cfg.seaLayers : discoverLayers()
+  const seaStartMs = cfg.seaStart ? Date.parse(cfg.seaStart) : 0
 
   const nodes = []
   const layers = []
   const sigs = []
 
-  for (const layer of SEA_LAYERS) {
-    const kept = loadLayer(nodes, layer, false, sigs)
+  for (const layer of activeLayers) {
+    const kept = loadLayer(nodes, layer, false, sigs, seaStartMs)
     layers.push({
       id: layer.id,
       label: layer.label,
@@ -256,7 +279,8 @@ export function buildSea(opts = {}) {
           nodes,
           { ...ARCHIVE_LAYER, file: `archive/${f}`, label: `沉积 · ${basename(f, '.md')}` },
           true,
-          sigs
+          sigs,
+          seaStartMs
         )
       }
       if (total) layers.push({ ...ARCHIVE_LAYER, count: total })

@@ -61,13 +61,15 @@ function makeWebCtx(ctx) {
 
 function makeCtx() {
   const ctx = {
+    __tools: new Map(),
+    __onAsk: null,
     effect(fn) {
       const d = fn()
       return typeof d === 'function' ? d : () => {}
     },
     skills: { register: () => () => {} },
     commands: { register: (def) => { ctx.__command = def; return () => {} } },
-    tools: { register: () => () => {} },
+    tools: { register: (t) => { ctx.__tools.set(t.name, t); return () => {} } },
     logger: { warn() {}, error() {}, info() {} },
     get(name) {
       if (name === 'connection') {
@@ -75,6 +77,9 @@ function makeCtx() {
       }
       if (name === 'agents') {
         return { get: () => ({ id: 'smoke-session' }) }
+      }
+      if (name === 'userQuestions' && ctx.__onAsk) {
+        return { ask: ctx.__onAsk }
       }
       return undefined
     },
@@ -279,6 +284,189 @@ try {
     check('POST delete → 成功且核验已消失', res.status === 200 && json?.ok === true && json.data?.gone === true, JSON.stringify(json?.error || json?.data?.backup))
     check('delete 的备份名带 __deleted__', String(json?.data?.backup ?? '').includes('__deleted__'), String(json?.data?.backup))
     check('delete 后文件确实不在了', !existsSync(join(SANDBOX, 'memory', 'archive', '旧条目.md')))
+  }
+
+  // 13) P0：模型改现有文件不带 expected_version 直接拒绝；确认期间文件被改/被新建也拦下
+  {
+    const writeTool = ctx.__tools.get('memory_write')
+    const samplePath = join(SANDBOX, 'memory', '示例主题.md')
+    let askCount = 0
+    ctx.__onAsk = async () => {
+      askCount++
+      return { answers: [{ selected: ['确认写入'] }] }
+    }
+
+    const noVer = await writeTool.execute({
+      path: 'memory/示例主题.md',
+      mode: 'append',
+      content: '漏传版本号的一行\n',
+      reason: '测试漏传版本号',
+    })
+    check('改现有文件漏传 expected_version → 弹窗前直接拒绝', noVer?.ok === false && /必须提供 expected_version/.test(noVer.error ?? '') && askCount === 0, String(noVer?.error))
+
+    const readTool = ctx.__tools.get('memory_read')
+    const cur = await readTool.execute({ path: 'memory/示例主题.md' })
+    ctx.__onAsk = async () => {
+      // 模拟用户在确认框弹出期间自己在面板里改了这个文件
+      writeFileSync(samplePath, '# 示例主题\n\n确认期间用户在面板里改的内容。\n', 'utf8')
+      return { answers: [{ selected: ['确认写入'] }] }
+    }
+    const midEdit = await writeTool.execute({
+      path: 'memory/示例主题.md',
+      mode: 'append',
+      content: '模型基于旧版追加的内容\n',
+      expected_version: cur.version,
+      reason: '测试确认期间并发改动',
+    })
+    check('确认期间文件被改 → 拒绝覆盖', midEdit?.ok === false && /被改动过/.test(midEdit.error ?? ''), String(midEdit?.error))
+    check('确认期间并发改动的内容未被覆盖', readFileSync(samplePath, 'utf8').includes('用户在面板里改的内容'))
+
+    const newRel = 'memory/新建并发.md'
+    const newAbs = join(SANDBOX, 'memory', '新建并发.md')
+    ctx.__onAsk = async () => {
+      writeFileSync(newAbs, '# 别人先建的文件\n', 'utf8')
+      return { answers: [{ selected: ['确认写入'] }] }
+    }
+    const midCreate = await writeTool.execute({
+      path: newRel,
+      mode: 'replace',
+      content: '# 模型想新建的内容\n',
+      reason: '测试新建期间并发创建',
+    })
+    check('新建期间目标已存在 → 拒绝覆盖', midCreate?.ok === false && /已经存在/.test(midCreate.error ?? ''), String(midCreate?.error))
+    check('新建并发文件原内容完好', readFileSync(newAbs, 'utf8') === '# 别人先建的文件\n')
+    ctx.__onAsk = null
+  }
+
+  // 14) 切换 autoRecall 开关不抹掉配置文件里的其余字段
+  {
+    const cfgPath = join(SANDBOX, 'memory-refine.config.json')
+    writeFileSync(
+      cfgPath,
+      JSON.stringify({ autoRecall: true, skipDirs: ['tmp-notes'], seaStart: '2026-01-01' }, null, 2),
+      'utf8',
+    )
+    const { res, json } = await call({
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: { action: 'autoRecall', enabled: false },
+    })
+    const saved = JSON.parse(readFileSync(cfgPath, 'utf8'))
+    check(
+      '切换 autoRecall 开关时保留原有配置字段',
+      res.status === 200 &&
+        json?.ok === true &&
+        saved.autoRecall === false &&
+        Array.isArray(saved.skipDirs) &&
+        saved.skipDirs[0] === 'tmp-notes' &&
+        saved.seaStart === '2026-01-01',
+      JSON.stringify(saved),
+    )
+  }
+
+  // 15) skipDirs 与 sea 零配置自动发现 / 有配置按配置走
+  {
+    const cfgPath = join(SANDBOX, 'memory-refine.config.json')
+    mkdirSync(join(SANDBOX, 'memory', '私人笔记'), { recursive: true })
+    writeFileSync(join(SANDBOX, 'memory', '私人笔记', '流水.md'), '# 流水\n', 'utf8')
+    writeFileSync(
+      join(SANDBOX, 'memory', '海测试.md'),
+      '# 海测试\n\n- **零配置自动发现测试条**：这是一段超过四十个字的记忆正文，用来验证没有写死海域名也能自动铺出海来。\n',
+      'utf8',
+    )
+
+    // 15a) skipDirs 按配置跳过指定目录
+    const listSkipped = await call({ method: 'POST', headers: JSON_HEADERS, body: { action: 'list' } })
+    const paths1 = (listSkipped.json?.data?.files ?? []).map((f) => f.path)
+    check('skipDirs 未命中时不误伤其它子目录', paths1.includes('memory/私人笔记/流水.md'))
+
+    writeFileSync(cfgPath, JSON.stringify({ autoRecall: true, skipDirs: ['私人笔记'] }), 'utf8')
+    const listWithSkip = await call({ method: 'POST', headers: JSON_HEADERS, body: { action: 'list' } })
+    const paths2 = (listWithSkip.json?.data?.files ?? []).map((f) => f.path)
+    check('skipDirs 命中时跳过配置目录', !paths2.includes('memory/私人笔记/流水.md'))
+
+    // 15b) seaLayers 未配置时自动扫描 memory/*.md 铺海
+    const seaAuto = await call({ method: 'POST', headers: JSON_HEADERS, body: { action: 'sea' } })
+    check(
+      'sea 未配置 seaLayers 时自动发现顶层 md',
+      seaAuto.json?.ok === true &&
+        seaAuto.json.data?.total >= 1 &&
+        seaAuto.json.data.nodes.some((n) => n.file === '海测试.md'),
+      `total=${seaAuto.json?.data?.total}`,
+    )
+
+    // 15c) seaLayers 有配置时严格按配置铺海
+    writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        autoRecall: true,
+        seaStart: '2026-01-01',
+        seaLayers: [{ id: 'custom', file: '海测试.md', label: '自定义海域', zone: '测试带', color: '#4ea8de', hint: '测试' }],
+      }),
+      'utf8',
+    )
+    const seaCustom = await call({ method: 'POST', headers: JSON_HEADERS, body: { action: 'sea' } })
+    check(
+      'sea 配置 seaLayers 后按配置渲染海域',
+      seaCustom.json?.ok === true &&
+        seaCustom.json.data?.layers?.length === 1 &&
+        seaCustom.json.data.layers[0].id === 'custom' &&
+        seaCustom.json.data.layers[0].label === '自定义海域',
+      JSON.stringify(seaCustom.json?.data?.layers),
+    )
+  }
+
+  // 16) gatherEvents 与 memory_history 的角色称呼默认中性、按配置生效
+  {
+    const { gatherEvents } = await import(pathToFileURL(join(PLUGIN_DIR, 'gather.js')).href)
+    const sampleEvents = [
+      { type: 'user/message', seq: 1, time: 1730000000000, data: { content: [{ type: 'text', text: '你好呀' }] } },
+      { type: 'assistant/message', seq: 2, time: 1730000001000, data: { turn: 1, message: { content: [{ type: 'text', text: '在的' }] } } },
+    ]
+    const neutral = gatherEvents(sampleEvents, { sessionId: 's-role' })
+    check(
+      'gather 默认角色称呼为中性',
+      neutral.markdown.includes('### 👤 用户') && neutral.markdown.includes('### 🤖 助手'),
+    )
+    const customGather = gatherEvents(sampleEvents, {
+      sessionId: 's-role',
+      roles: { user: '甲', assistant: '乙', gatherUser: '👤 甲', gatherAssistant: '✨ 乙' },
+    })
+    check(
+      'gather 传入 roles 时按配置渲染',
+      customGather.markdown.includes('### 👤 甲') && customGather.markdown.includes('### ✨ 乙'),
+    )
+
+    const histTool = ctx.__tools.get('memory_history')
+    const cfgPath = join(SANDBOX, 'memory-refine.config.json')
+    writeFileSync(cfgPath, JSON.stringify({ autoRecall: true }), 'utf8')
+    const sampleHit = {
+      ok: true,
+      query: '你好',
+      total_hits: 1,
+      returned: 1,
+      hits: [
+        {
+          session_id: 's1',
+          created_at: '',
+          seq: 1,
+          time: '2026-12-05T00:00:00.000Z',
+          role: 'user',
+          text: '你好',
+          truncated: false,
+          score: 1,
+          coverage: 1,
+          context_after: [{ seq: 2, time: '2026-12-05T00:00:01.000Z', role: 'assistant', text: '在的', truncated: false }],
+        },
+      ],
+      skipped: [],
+      stats: {},
+    }
+    const rNeutral = histTool.output.render({}, sampleHit)[0].text
+    check('history 默认渲染使用中性角色名', rNeutral.includes('· 用户 ·') && rNeutral.includes('· 助手]'))
+    writeFileSync(cfgPath, JSON.stringify({ roles: { user: '他', assistant: '我' } }), 'utf8')
+    const rCustom = histTool.output.render({}, sampleHit)[0].text
+    check('history 配置 roles 后按配置渲染', rCustom.includes('· 他 ·') && rCustom.includes('· 我]'))
   }
 } finally {
   rmSync(SANDBOX, { recursive: true, force: true })

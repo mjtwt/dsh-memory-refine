@@ -411,7 +411,29 @@ const reasonPlaceholder = (items) => {
 const clip = (s, max) =>
   s == null ? '' : s.length > max ? `${s.slice(0, max)}\n  …[此处省略 ${s.length - max} 字]` : s
 
-function renderTurns(dedup, { maxReasoning, stats }) {
+const DEFAULT_ROLES = {
+  user: '用户',
+  assistant: '助手',
+  gatherUser: '👤 用户',
+  gatherAssistant: '🤖 助手',
+}
+
+function normalizeRoles(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {}
+  const user = typeof r.user === 'string' && r.user.trim() ? r.user.trim() : DEFAULT_ROLES.user
+  const assistant = typeof r.assistant === 'string' && r.assistant.trim() ? r.assistant.trim() : DEFAULT_ROLES.assistant
+  const gatherUser =
+    typeof r.gatherUser === 'string' && r.gatherUser.trim() ? r.gatherUser.trim() : r.user ? user : DEFAULT_ROLES.gatherUser
+  const gatherAssistant =
+    typeof r.gatherAssistant === 'string' && r.gatherAssistant.trim()
+      ? r.gatherAssistant.trim()
+      : r.assistant
+        ? assistant
+        : DEFAULT_ROLES.gatherAssistant
+  return { user, assistant, gatherUser, gatherAssistant }
+}
+
+function renderTurns(dedup, { maxReasoning, stats, roles }) {
   const md = []
   const results = new Map()
   for (const r of dedup) if (r.kind === 'result') results.set(r.callId, r)
@@ -431,7 +453,7 @@ function renderTurns(dedup, { maxReasoning, stats }) {
     }
     if (cur.said.length) parts.push(`\n${cur.said.join('\n\n').trim()}`)
     if (parts.length) {
-      let block = `\n### 🐋 我 · ${hhmmss(cur.time)}`
+      let block = `\n### ${roles.gatherAssistant} · ${hhmmss(cur.time)}`
       if (cur.tools.length) block += `  _(工具: ${[...new Set(cur.tools)].join(', ')})_`
       md.push(block + parts.join('\n'))
       stats.myTurns++
@@ -447,7 +469,7 @@ function renderTurns(dedup, { maxReasoning, stats }) {
         if (c?.type === 'text') texts.push(String(c.text ?? '').trim())
         else texts.push(`[非文本内容: ${c?.type ?? 'unknown'}]`)
       }
-      md.push(`\n### 👤 他 · ${hhmmss(r.time)}\n${texts.filter(Boolean).join('\n')}`)
+      md.push(`\n### ${roles.gatherUser} · ${hhmmss(r.time)}\n${texts.filter(Boolean).join('\n')}`)
     } else if (r.kind === 'assistant') {
       const content = Array.isArray(r.msg?.content) ? r.msg.content : []
       const reason = content.filter((c) => c?.type === 'reasoning').map((c) => String(c.text ?? '')).join('\n').trim()
@@ -522,6 +544,7 @@ export function gatherEvents(events, options = {}) {
       : Math.max(0, Number(options.boundaryTurns) || 0)
   const maxReasoning = Math.max(0, Number(options.maxReasoning ?? 0) || 0)
   const now = Number(options.now ?? Date.now())
+  const roles = normalizeRoles(options.roles)
 
   const { records, stats } = collectRecords(events)
   const turns = groupTurns(records)
@@ -550,10 +573,10 @@ export function gatherEvents(events, options = {}) {
   }
   const watermarkLine = formatWatermark(watermark)
 
-  const { md, results } = renderTurns(dedup, { maxReasoning, stats })
+  const { md, results } = renderTurns(dedup, { maxReasoning, stats, roles })
 
   // header 必须等 renderTurns 跑完再拼：stats.myTurns 是那里面数出来的，
-  // 先拼 header 会把「我回 N 轮」永远写成 0。
+  // 先拼 header 会把「回复轮数」永远写成 0。
   const header = [
     `# 会话素材 · ${stamp} · ${windowTag}`,
     '',
@@ -563,7 +586,7 @@ export function gatherEvents(events, options = {}) {
     mode === 'full'
       ? `- 本次新增: **${freshTurns.length} 轮**（全量重取，不按边界过滤）`
       : `- 本次新增: **${freshTurns.length} 轮** / 此处此前已提炼过: ${staleTurns} 轮${boundarySeq ? `（上次边界 seq=${boundarySeq}）` : ''}`,
-    `- 内容: 他说 ${dedup.filter((r) => r.kind === 'user').length} 次 / 我回 ${stats.myTurns} 轮 / 工具调用 ${dedup.filter((r) => r.kind === 'call').length} 次（原始事件 ${events.length} 条）`,
+    `- 内容: ${roles.user} ${dedup.filter((r) => r.kind === 'user').length} 次 / ${roles.assistant} ${stats.myTurns} 轮 / 工具调用 ${dedup.filter((r) => r.kind === 'call').length} 次（原始事件 ${events.length} 条）`,
     `- 时间窗口: ${times.length ? new Date(times[0]).toLocaleString('zh-CN', { hour12: false }) : '—'} → ${times.length ? new Date(times[times.length - 1]).toLocaleString('zh-CN', { hour12: false }) : '—'}`,
     `- 生成: ${new Date(now).toLocaleString('zh-CN', { hour12: false })}`,
     '',

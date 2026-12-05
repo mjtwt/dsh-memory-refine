@@ -20,7 +20,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { injectPick, headlineOf } from '../search.js'
-import { DSH_HOME, readRaw } from '../memory.js'
+import { DSH_HOME, list, readRaw } from '../memory.js'
 
 const HOME = DSH_HOME || join(homedir(), '.dsh')
 if (!existsSync(join(HOME, 'memory'))) {
@@ -42,8 +42,9 @@ let cache = null
 function readAll() {
   if (cache) return cache
   const out = []
-  for (const f of ['我们的线.md', '他-这个人.md', '环境-这台机器.md', 'MEMORY.md', '项目-MEMORY.md']) {
-    const abs = join(HOME, 'memory', f)
+  for (const file of list('memory')) {
+    if (file.layer === 'archive') continue
+    const abs = join(HOME, file.path)
     if (existsSync(abs)) out.push(readRaw(abs))
   }
   cache = out

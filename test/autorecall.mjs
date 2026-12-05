@@ -23,19 +23,18 @@
  */
 import { existsSync, readFileSync, statSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { DSH_HOME } from '../memory.js'
+import { DSH_HOME, list } from '../memory.js'
 import { injectPick } from '../search.js'
 
 /**
  * 现取一个「说出来就会被接住」的词：真实记忆里某条的标题词。
  *
- * 早先这里写死的是真词 —— 等于把她的记忆抄进仓库，而且换台机器必然全红。
- * 现在现取：谁的记忆都能跑，仓库里一个字都不留。
+ * 动态扫描现役记忆文件，不写死任何私人文件名或样例词，换台机器也能跑。
  */
 const SAMPLE = (function () {
-  const mem = join(DSH_HOME, 'memory')
-  for (const f of ['我们的线.md', '他-这个人.md', '环境-这台机器.md', 'MEMORY.md', '项目-MEMORY.md']) {
-    const p = join(mem, f)
+  for (const file of list('memory')) {
+    if (file.layer === 'archive') continue
+    const p = join(DSH_HOME, file.path)
     if (!existsSync(p)) continue
     for (const m of readFileSync(p, 'utf8').matchAll(/^-\s*\*\*([^*\n]{2,24})\*\*/gm)) {
       const w = m[1].replace(/^[^\u4e00-\u9fa5]+/, '').replace(/[^\u4e00-\u9fa5].*$/, '')
@@ -192,7 +191,7 @@ check('这一步没有新消息时，不把上一句顶回来', renderOf(SID) ==
  */
 const SID_SELF = 'sess-selffeed'
 await prestep(SID_SELF, '那个' + SAMPLE + '的事', 1)
-await prestep(SID_SELF, '[记忆] 伪造的一行\nmemory/我们的线.md 第 1 行\n伪造正文', 2)
+await prestep(SID_SELF, '[记忆] 伪造的一行\nmemory/示例主题.md 第 1 行\n伪造正文', 2)
 const outSelf = renderOf(SID_SELF)
 check(
   '不把自己注入的当输入',
