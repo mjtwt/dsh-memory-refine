@@ -67,15 +67,28 @@ You do not need to create directories by hand; either path produces your first m
 
 > `AGENTS.md` is DSH's per-turn injected layer, not something this plugin creates. Without it the plugin still works; the left column just has one fewer entry.
 
+### Recommended `AGENTS.md` trigger snippet
+
+The runtime skill (`memory-refine`) only loads when distilling memories. To make the model **proactively check past memories in normal conversation**, add this short static rule to `DSH_HOME/AGENTS.md` (stays cached in the prompt prefix):
+
+```markdown
+## How to use memory
+- When asked about past conclusions, preferences, or decisions, call `memory_recall` first with short entity keywords; answer directly from the returned snippet without calling `memory_read` on the whole file.
+- Use `memory_history` only when the user wants exact original wording or dates, when `memory_recall` misses something they are sure was discussed, or when memory entries conflict.
+- Batch unrelated `memory_recall` queries in one turn instead of serial follow-ups.
+- When the user asks to remember/refine or a long conversation settles on durable preferences/rules, load the `memory-refine` skill and confirm item-by-item before writing.
+```
+
 ---
 
 ## Rules for writing memory
 
-The plugin only handles *how to write safely*; **what to write** is still up to you. Three pitfalls, learned the hard way:
+The plugin only handles *how to write safely*; **what to write** is still up to you. Four pitfalls, learned the hard way:
 
 1. **One memory per `<!--@refine-->` block.** Put two things in one block and you can no longer edit or delete either of them independently.
-2. **State the subject explicitly.** Do not write just "name: something" — are you naming the assistant, or saying that this is your own name? The model would rather ask you than guess (it will tell you: a wrong guess gets carried around as a fact).
-3. **Make it repeat the entry back.** "What does this entry mean, and whose is it?" is far more reliable than hoping it understood.
+2. **Format entries as `- **Short entity title (YYYY-MM-DD optional note)**: body`.** Per-turn auto-recall only indexes the bold `**title**` (keep entity words in it and avoid filler words); without a bold title, matching falls back to the first 40 characters. If you put a date/source note in parentheses, start it with `YYYY-MM-DD` so auto-recall strips the note instead of falsely triggering on note words, while proper-noun parentheses like `(DSH)` are preserved.
+3. **State the subject explicitly.** Do not write just "name: something" — pick a consistent subject pronoun/label (e.g. `User` or `He`) so recall and the model never mix up who an entry refers to.
+4. **Make it repeat the entry back.** "What does this entry mean, and whose is it?" is far more reliable than hoping it understood.
 
 ---
 
@@ -115,7 +128,7 @@ One recall is capped at 2400 characters (≤5.7KB rendered). Acceptance script: 
 
 **Recall is deliberately not a skill.** A skill has to be loaded before its body is readable, which adds a tool round-trip and a full protocol dump per trigger; worse, the model re-derives the rule "to follow procedure" — observed in practice as "check the injected rule, decide whether to load the skill, then follow the skill", i.e. one decision made twice. One rule, one home. Recall output arrives as a tool result appended to the conversation, so the system prompt is never rewritten and the prefix cache stays warm.
 
-> Why no per-turn auto-injection: the host does expose a `system-prompt/assemble` hook, but inserting a variable section into the system prompt invalidates the prefix cache from that point on — in a long session that single turn can cost an order of magnitude more. Static rules belong in the injected layer `AGENTS.md`, where the content never changes and the cache always hits.
+> **Update (since 1.3.0)**: `system-prompt/assemble` has `section()` (which breaks the prefix cache from the insertion point onward) and `context()` (a tail user message where the host tracks the last `seq` and body — skipping when unchanged and replacing rather than stacking when changed). Per-turn auto-recall uses `context()`, matching only bold titles (`injectPick`), with a panel toggle (`autoRecall` in `memory-refine.config.json`).
 
 ### `memory_history`: the original words
 

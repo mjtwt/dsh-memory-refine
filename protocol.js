@@ -3,8 +3,8 @@
  *
  * It is deliberately data, not code: the AI reads it on demand, and a user who
  * wants different judgment rules can edit this file without touching plugin
- * logic. Nothing here may name a concrete memory file — categories are abstract
- * ids and the file mapping lives in configuration.
+ * logic. Nothing here may name a concrete private memory file — categories are
+ * chosen dynamically from memory_list and optional user configuration.
  */
 export const PROTOCOL = `# 记忆提炼协议
 
@@ -33,8 +33,8 @@ export const PROTOCOL = `# 记忆提炼协议
     topic     按主题分档（默认落这一层）    低
     archive   只在回溯时翻                  无
 
-四个层级是固定的，不可配置。**具体哪个主题归到哪个文件，由用户在插件配置里指定。**
-映射对不上时不许猜，直接报出来。
+四个层级是固定的，不可配置。**具体写进哪个「memory/*.md」文件，先用「memory_list」看当前已有文件（若用户配置了 seaLayers 也可作主题分栏参考）；需要开新主题时可在「memory/」下新建「.md」文件。**
+拿不准落到哪份文件时先问用户，不要瞎猜。
 
 ## 四、候选条目的字段
 
@@ -42,7 +42,7 @@ export const PROTOCOL = `# 记忆提炼协议
 
 - **id**：唯一标识；
 - **正文**：真正要写进记忆的那段话；
-- **落点**：层级 + 类别 id（**是类别，不是文件名**）；
+- **落点**：层级 + 目标文件（例如「memory/<主题>.md」，先用「memory_list」确认已有文件）；
 - **见证**：为什么值得记 —— 用户亲口说的？反复出现的？是一条行为规则？
 - **证据**：对话里的原话位置；
 - **处置**：待点头 / 已落盘 / 已跳过 / 用户改过。
@@ -64,16 +64,19 @@ export const PROTOCOL = `# 记忆提炼协议
 - 一时的情绪或状态；
 - 不是用户说的，而是你自己查来的。
 
-另外：**别为了让句子漂亮，把已经发生的共同经历写走样。**
+另外：**别为了让句子漂亮，把已经发生的共同经历写走样；主语也必须写清楚（例如固定用「用户」或「他」，避免无主语短句让后续召回分不清归属）。**
 
-## 六、落盘条目的标记
+## 六、落盘条目的结构与标记
+
+每条建议写成「单条独立 - **小标题**：正文」并用 @refine 注释包住的固定结构：
 
     <!--@refine id=refine-YYYYMMDD-N date=YYYY-MM-DD src=<来源>-->
-    正文……
+    - **简洁实体小标题（YYYY-MM-DD 来源或备注，可选）**：写清主语与结论的正文……
     <!--/@refine-->
 
-用 HTML 注释，因为 Markdown 渲染时不显示、不弄脏人读的内容、机器读得到。
-**已有条目不动，不做历史批量迁移。**
+- **为什么必须写「- **小标题**：正文」**：每轮自动召回只检索加粗的小标题（人写的浓缩主题词，少放虚词）；若省略加粗标题，只能截首行前 40 字碰运气，很容易漏召回。
+- **日期或来源备注放括号且日期打头**：形如「（2026-01-01 对话确认）」的括号批注在自动匹配前会被剥离，避免批注里的词反过来误触发；专有名词括号（如「（DSH）」）不以日期开头，会被保留。
+- 用 HTML 注释包住，Markdown 渲染时不显示、机器读得到。**已有条目不动，不做历史批量迁移。**
 
 ## 七、用户也会自己动手
 
@@ -85,7 +88,7 @@ export const PROTOCOL = `# 记忆提炼协议
 
 ## 八、可移植性
 
-- 源码里不出现任何私人文件名：类别是抽象 id，映射来自用户配置。
+- 源码里不出现任何私人文件名：落盘位置由「memory_list」动态发现，角色称呼与分栏见用户配置。
 - 「素材来源」是抽象接口。会话只是其中一种来源，别的软件导出的旧记忆走同一条链。
 
 ## 九、找记忆：先召回，能答就答
